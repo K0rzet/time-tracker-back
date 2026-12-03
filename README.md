@@ -1,22 +1,44 @@
-# time-tracker-back
-## Card ordering
+# Time Tracker API
 
-Authenticated `PUT /ordering/projects`, `PUT /ordering/categories`, and
-`PUT /ordering/timers/:projectId` accept `{ "ids": ["uuid", "..."] }`.
-Only cards owned by the current user can be reordered. Timer ordering is scoped
-to one owned project. Subsets reorder their existing slots, preserving hidden
-cards. Updates are transactional and serialized per collection; they do not
-modify timer timestamps or tracked time. Newly created cards follow saved cards.
+API веб-трекера для проектов, таймеров, категорий и отчётов о проделанной работе. [Клиент Time Tracker](https://github.com/K0rzet/time-tracker-front) обращается к нему, чтобы записать время, отметить оплату и сверить часы по проектам и периодам.
 
-Before deploying the updated backend to an existing database, take a backup and
-apply the additive SQL change (this repository has no Prisma migration baseline):
+**Пример.** Для локального проекта «Макет витрины» отметьте один таймер оплаченным. В отчёте за тот же период минуты переходят в оплаченный итог без изменения общей длительности работы. Флаг оплаты служит для учёта, а не для списания денег.
+
+## Локальный запуск
+
+Понадобятся Node.js 22.12+, Yarn Classic 1.22 и отдельная база PostgreSQL, которую можно удалить после проверки. Передайте переменные через окружение оболочки или менеджер секретов, не храните их в Git.
+
+| Переменная | Обязательность | Назначение |
+| --- | --- | --- |
+| `DATABASE_URL` | Да | Строка подключения к отдельной локальной PostgreSQL. |
+| `JWT_SECRET` | Да | Новый локальный секрет для подписи токенов. Нужен также для проверки токена в защищённых маршрутах. |
 
 ```sh
-npx prisma db execute --file prisma/changes/20261004_card_order.sql --schema prisma/schema.prisma
-npx prisma generate
-npm run build
-pm2 restart tracker
+yarn install --frozen-lockfile
+yarn prisma generate
+yarn prisma db push
+yarn start:dev
 ```
 
-The SQL change is idempotent and adds only three defaulted integer columns.
-`npm test -- --runInBand` includes ordering and request-validation tests.
+`prisma db push` выше предназначен только для пустой локальной БД: проект не содержит базовой миграции. API слушает `http://localhost:3123` и принимает запросы от клиента на `http://localhost:5173`. Для проверки зарегистрируйте вымышленного пользователя в локальном клиенте и создайте данные там.
+
+```sh
+yarn build
+yarn test --runInBand
+```
+
+## Статистика и порядок карточек
+
+- [Сервис таймеров](src/timers/timers.service.ts) строит отчёт за период и разделяет оплаченные и неоплаченные минуты. [Контроллер](src/timers/timers.controller.ts) ограничивает доступ к операциям авторизованным пользователем.
+- `PUT /ordering/projects`, `PUT /ordering/categories` и `PUT /ordering/timers/:projectId` принимают `{ "ids": ["uuid", "..."] }`. Сортируются только карточки владельца, а таймеры дополнительно ограничены выбранным проектом. Транзакция сохраняет порядок, не меняя длительность или даты таймеров; сортировка видимой части не сдвигает скрытые записи. Это [командная реализация AstashevaAG](https://github.com/K0rzet/time-tracker-back/commit/0e1b1caa27e9932948c075fe9791ae3943ab247d), покрытая [тестами перестановки и проверки владельца](src/ordering/ordering.service.spec.ts).
+
+### Обновление существующей БД
+
+Сначала сделайте резервную копию. Для версии, выпущенной до появления сортировки, примените идемпотентный [SQL-патч с тремя новыми полями](prisma/changes/20261004_card_order.sql), а затем пересоберите приложение. Пример для среды на PM2, где процесс называется `tracker`:
+
+```sh
+yarn prisma db execute --file prisma/changes/20261004_card_order.sql --schema prisma/schema.prisma
+yarn prisma generate
+yarn build
+pm2 restart tracker
+```
